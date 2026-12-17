@@ -14,6 +14,8 @@ struct HydrationDashboard: View {
     @Bindable var tracker: WaterTracker
 
     @State private var isSettingsPresented = false
+    /// Quantités « +500 ml » en train de s'envoler au-dessus du bouton.
+    @State private var floatingAmounts: [FloatingAmountItem] = []
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -79,15 +81,77 @@ struct HydrationDashboard: View {
             .accessibilityLabel("Réinitialiser le suivi")
             .accessibilityHint("Remet le niveau d'eau à zéro")
 
-            RoundIconButton(systemImage: "plus", prominence: .primary) {
-                withAnimation { tracker.addGlass() }
+            RoundIconButton(systemImage: tracker.isGoalReached ? "checkmark" : "plus", prominence: .primary) {
+                addButtonTapped()
             }
-            .disabled(!tracker.canAddGlass)
-            .accessibilityLabel("Ajouter un verre d'eau")
-            .accessibilityHint("Ajoute la quantité d'eau choisie au suivi du jour")
+            // Avant : grisé tant qu'aucun profil n'était choisi, sans dire pourquoi.
+            // Maintenant il reste actif et ouvre les réglages ; il ne se grise qu'une fois l'objectif atteint.
+            .disabled(tracker.isGoalReached)
+            .overlay(alignment: .bottom) {
+                // Ce que fait le bouton, écrit juste en dessous : « +500 ml », « Choisir un profil »…
+                Text(addButtonCaption)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .contentTransition(.numericText())
+                    .offset(y: 26)
+                    .accessibilityHidden(true)
+            }
+            .overlay {
+                ZStack {
+                    ForEach(floatingAmounts) { item in
+                        FloatingAmount(milliliters: item.milliliters)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .accessibilityLabel(addButtonAccessibilityLabel)
+            .accessibilityHint(tracker.isConfigured
+                               ? "Ajoute la quantité d'eau choisie au suivi du jour"
+                               : "Ouvre les réglages du profil")
         }
-        // Vibration qui « monte » à chaque verre ajouté.
+        // Place pour la légende sous le bouton principal.
+        .padding(.bottom, 24)
+        .animation(.snappy, value: tracker.isGoalReached)
+        // Vibration qui « monte » à chaque verre ajouté…
         .sensoryFeedback(.increase, trigger: tracker.glassesToday)
+        // … et vibration de réussite au moment où l'objectif est atteint.
+        .sensoryFeedback(.success, trigger: tracker.isGoalReached) { wasReached, isReached in
+            !wasReached && isReached
+        }
+    }
+
+    // MARK: - Bouton principal
+
+    private func addButtonTapped() {
+        // Sans profil ni récipient, on ne peut rien ajouter : on ouvre les réglages au lieu de ne rien faire.
+        guard tracker.isConfigured else {
+            isSettingsPresented = true
+            return
+        }
+
+        let milliliters = tracker.containerMilliliters
+        withAnimation { tracker.addGlass() }
+
+        // « +500 ml » qui s'envole au-dessus du bouton, puis disparaît.
+        let item = FloatingAmountItem(milliliters: milliliters)
+        floatingAmounts.append(item)
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            floatingAmounts.removeAll { $0.id == item.id }
+        }
+    }
+
+    private var addButtonCaption: String {
+        if !tracker.isConfigured { return "Choisir un profil" }
+        if tracker.isGoalReached { return "Objectif atteint" }
+        return "+\(tracker.containerMilliliters) ml"
+    }
+
+    private var addButtonAccessibilityLabel: String {
+        if !tracker.isConfigured { return "Choisir un profil et un récipient" }
+        if tracker.isGoalReached { return "Objectif du jour atteint" }
+        return "Ajouter un verre de \(tracker.containerMilliliters) millilitres"
     }
 
     /// Rappel de l'objectif en verres : « 6 verres de 500 ml ».
@@ -123,6 +187,37 @@ struct HydrationDashboard: View {
     /// « 1,2 L », avec la virgule de la langue de l'appareil.
     private func liters(_ value: Double) -> String {
         "\(value.formatted(.number.precision(.fractionLength(1)))) L"
+    }
+}
+
+// MARK: - Quantité qui s'envole
+
+private struct FloatingAmountItem: Identifiable {
+    let id = UUID()
+    let milliliters: Int
+}
+
+/// « +500 ml » qui monte au-dessus du bouton en s'effaçant.
+private struct FloatingAmount: View {
+    let milliliters: Int
+    @State private var isFlying = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Text("+\(milliliters) ml")
+            .font(.headline.weight(.bold))
+            .foregroundStyle(Theme.water)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: .capsule)
+            .fixedSize()
+            // Avec « Réduire les animations », le texte s'efface sur place sans monter.
+            .offset(y: isFlying && !reduceMotion ? -110 : -60)
+            .opacity(isFlying ? 0 : 1)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.9)) { isFlying = true }
+            }
+            .accessibilityHidden(true)
     }
 }
 
